@@ -1,0 +1,81 @@
+name: Deploy Apache website
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apache-production-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: production
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Configure SSH
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+
+          : "${SSH_PRIVATE_KEY:?SSH_PRIVATE_KEY is missing}"
+          : "${SSH_KNOWN_HOSTS:?SSH_KNOWN_HOSTS is missing}"
+
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+
+      - name: Deploy website to Apache
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+        run: |
+          set -euo pipefail
+
+          : "${DEPLOY_HOST:?DEPLOY_HOST is missing}"
+          : "${DEPLOY_USER:?DEPLOY_USER is missing}"
+          : "${DEPLOY_PATH:?DEPLOY_PATH is missing}"
+
+          DEPLOY_PORT="${DEPLOY_PORT:-22}"
+
+          if ! [[ "$DEPLOY_PORT" =~ ^[0-9]+$ ]] ||
+             (( DEPLOY_PORT < 1 || DEPLOY_PORT > 65535)); then
+            echo "DEPLOY_PORT must be a valid TCP port" >&2
+            exit 1
+          fi
+
+          if [[ "$DEPLOY_PATH" != /* || "$DEPLOY_PATH" == "/" ]]; then
+            echo "DEPLOY_PATH must be an absolute path other than /" >&2
+            exit 1
+          fi
+
+          rsync -az --delete-delay --delay-updates --protect-args \
+            --exclude='.git/' \
+            --exclude='.github/' \
+            -e "ssh -i ~/.ssh/id_ed25519 -p \"$DEPLOY_PORT\" \
+                -o IdentitiesOnly=yes \
+                -o BatchMode=yes \
+                -o StrictHostKeyChecking=yes \
+                -o UserKnownHostsFile=\"$HOME/.ssh/known_hosts\" \
+                -o ConnectTimeout=10" \
+            ./public-html/ "$DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_PATH/"
